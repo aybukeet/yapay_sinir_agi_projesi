@@ -1,0 +1,8 @@
+librosa
+soundfile
+pandas
+scikit-learn
+matplotlib
+tensorboard
+torchlibrosa
+gradio
