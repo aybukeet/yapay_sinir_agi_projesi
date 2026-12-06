@@ -223,11 +223,15 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Veri ve büyük çıktılar Git'e girmez, Drive'da durur
-data/
-processed/
-checkpoints/
-runs/
+/data/
+/processed/
+/checkpoints/
+/runs/
 *.wav
 *.zip
 *.npy
 *.pth
+
+# Google Drive masaustu senkronizasyonunun gecici dosyalari
+.tmp.driveupload/
+.tmp.drivedownload/
