@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Veri ve büyük çıktılar Git'e girmez, Drive'da durur
+data/
+processed/
+checkpoints/
+runs/
+*.wav
+*.zip
+*.npy
+*.pth
