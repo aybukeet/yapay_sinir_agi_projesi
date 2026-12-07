@@ -235,3 +235,6 @@ __marimo__/
 # Google Drive masaustu senkronizasyonunun gecici dosyalari
 .tmp.driveupload/
 .tmp.drivedownload/
+
+# Windows / Google Drive klasor ayar dosyalari
+desktop.ini
