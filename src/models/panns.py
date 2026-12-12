@@ -66,3 +66,83 @@ def extract_embeddings(model, waves, device="cuda", batch_size=32,
         x = torch.from_numpy(to_panns_sr(batch)).float().to(device)
         out.append(model(x)["embedding"].float().cpu().numpy())
     return np.concatenate(out)
+
+
+# ---------------------------------------------------------------------------
+# İnce ayar için: CNN14 omurgası + 50 sınıflı yeni çıkış katmanı
+# ---------------------------------------------------------------------------
+import torch.nn as nn
+import torch.nn.functional as F
+
+BLOCKS = ["conv_block1", "conv_block2", "conv_block3",
+          "conv_block4", "conv_block5", "conv_block6"]
+# Kısmi dondurma (öneri formu): 6 bloğun ilk 3'ü + giriş BatchNorm'u donuk
+PARTIAL_FROZEN = ["bn0", "conv_block1", "conv_block2", "conv_block3"]
+
+
+class PannsClassifier(nn.Module):
+    """CNN14 omurgası + yeni 50 sınıflı katman.
+
+    İleri geçiş CNN14'ün kendi forward'ıyla aynıdır; tek farklar:
+    - Log-mel ön ucu karışık hassasiyet (AMP) açıkken bile float32'de çalışır
+      (float16'da log(0) -> -inf -> NaN oluşur).
+    - Donuk bloklardan gradyan hesaplanmaz (hız ve bellek kazancı).
+    - 527 sınıflı AudioSet çıkışı yerine 50 sınıflı self.head kullanılır.
+    """
+
+    def __init__(self, backbone, freeze="finetune", n_classes=50):
+        super().__init__()
+        assert freeze in ("finetune", "freeze_partial")
+        self.bb = backbone
+        self.head = nn.Linear(EMB_DIM, n_classes)
+        self.freeze = freeze
+        self.frozen = PARTIAL_FROZEN if freeze == "freeze_partial" else []
+        for name in self.frozen:
+            for p in getattr(self.bb, name).parameters():
+                p.requires_grad = False
+        for p in self.bb.fc_audioset.parameters():   # kullanılmıyor
+            p.requires_grad = False
+
+    def train(self, mode=True):
+        super().train(mode)
+        for name in self.frozen:                      # donuk BatchNorm'lar sabit kalır
+            getattr(self.bb, name).eval()
+        return self
+
+    def forward(self, wave, return_feature_map=False):
+        bb, tr = self.bb, self.training
+        with torch.autocast(device_type=wave.device.type, enabled=False):
+            x = bb.spectrogram_extractor(wave.float())
+            x = bb.logmel_extractor(x)                # (B, 1, T, 64)
+
+        n_frozen_blocks = sum(b in self.frozen for b in BLOCKS)
+        with torch.set_grad_enabled(torch.is_grad_enabled() and "bn0" not in self.frozen):
+            x = bb.bn0(x.transpose(1, 3)).transpose(1, 3)
+        if tr:
+            x = bb.spec_augmenter(x)                  # SpecAugment (yalnızca eğitimde)
+
+        for i, name in enumerate(BLOCKS):
+            frozen = i < n_frozen_blocks
+            with torch.set_grad_enabled(torch.is_grad_enabled() and not frozen):
+                pool = (1, 1) if name == "conv_block6" else (2, 2)
+                x = getattr(bb, name)(x, pool_size=pool, pool_type="avg")
+            if name == "conv_block6":
+                fmap = x                              # Grad-CAM için son evrişim çıktısı
+            x = F.dropout(x, p=0.2, training=tr)
+
+        x = torch.mean(x, dim=3)
+        x = torch.max(x, dim=2)[0] + torch.mean(x, dim=2)
+        x = F.dropout(x, p=0.5, training=tr)
+        x = F.relu_(bb.fc1(x))
+        emb = F.dropout(x, p=0.5, training=tr)
+        logits = self.head(emb)
+        return (logits, fmap) if return_feature_map else logits
+
+    def param_groups(self, lr_head=1e-3, lr_backbone=1e-4):
+        """Öneri formu: yeni katman 0,001; ön eğitimli katmanlar 0,0001."""
+        bb_params = [p for p in self.bb.parameters() if p.requires_grad]
+        return [{"params": self.head.parameters(), "lr": lr_head},
+                {"params": bb_params, "lr": lr_backbone}]
+
+    def n_trainable(self):
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
