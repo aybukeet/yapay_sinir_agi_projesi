@@ -5,6 +5,7 @@ Fold düzeni (her iki model için ortak):
 """
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
@@ -59,3 +60,26 @@ def get_split(splits, tur, role):
     if role not in ("train", "val", "test"):
         raise ValueError("role 'train', 'val' veya 'test' olmalı")
     return splits[splits[f"tur{tur}"] == role].reset_index(drop=True)
+
+
+def train_subset(splits, tur, ratio, seed=42):
+    """Deney 2: bir turun eğitim kayıtlarından sınıf başına tabakalı alt küme.
+
+    - Her sınıftan aynı oranda kayıt seçilir (24 kayıttan %25 -> 6, %50 -> 12).
+    - Alt kümeler İÇ İÇEDİR: %25'lik küme %50'nin, %50'lik küme %100'ün içindedir
+      (her sınıf için tek bir karıştırma yapılır ve baştan kesilir).
+    - Sonuç yalnızca (tur, seed) ile belirlenir; iki model aynı listeyi alır.
+    - Doğrulama ve test kayıtlarına dokunulmaz.
+    """
+    if not 0 < ratio <= 1:
+        raise ValueError("ratio 0 ile 1 arasında olmalı")
+    train = get_split(splits, tur, "train")
+    if ratio == 1:
+        return train
+    rng = np.random.default_rng([seed, tur])
+    keep = []
+    for target in sorted(train["target"].unique()):
+        names = np.sort(train.loc[train["target"] == target, "filename"].to_numpy())
+        names = rng.permutation(names)
+        keep.extend(names[: int(round(len(names) * ratio))])
+    return train[train["filename"].isin(keep)].reset_index(drop=True)

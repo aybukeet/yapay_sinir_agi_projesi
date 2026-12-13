@@ -21,9 +21,19 @@ N_SAMPLES = int(SR * DURATION)                 # 110250
 N_FRAMES = 1 + N_SAMPLES // HOP                # 216
 
 
-def load_audio(path, sr=SR):
-    """Sesi mono olarak okur, sr'ye indirir ve tam 5 sn'ye sabitler."""
-    y, _ = librosa.load(path, sr=sr, mono=True)
+def load_audio(path, sr=SR, snr_db=None):
+    """Sesi mono olarak okur, sr'ye indirir ve tam 5 sn'ye sabitler.
+
+    snr_db verilirse (Deney 3) gürültü ORİJİNAL 44,1 kHz sese src.data.noise.add_test_noise
+    ile eklenir, SONRA yeniden örneklenir. Böylece CNN ve PANNs aynı gürültülü sesi görür.
+    """
+    if snr_db is None:
+        y, _ = librosa.load(path, sr=sr, mono=True)
+    else:
+        from src.data.noise import add_test_noise
+        y, orig_sr = librosa.load(path, sr=None, mono=True)
+        y = add_test_noise(y, Path(path).name, snr_db)
+        y = librosa.resample(y, orig_sr=orig_sr, target_sr=sr)
     return librosa.util.fix_length(y, size=int(sr * DURATION))
 
 
@@ -35,16 +45,17 @@ def log_mel(y, sr=SR):
     return librosa.power_to_db(S, ref=1.0, amin=1e-10, top_db=None).astype(np.float32)
 
 
-def compute_all(meta, audio_dir, out_path, verbose=True):
+def compute_all(meta, audio_dir, out_path, snr_db=None, verbose=True):
     """Tüm kayıtların log-mel'ini hesaplayıp tek bir .npz dosyasına yazar.
 
     Kayıtlar meta (esc50.csv) sırasıyla saklanır; dosyada 'mel' (2000, 128, 216)
-    ve 'filename' (2000,) dizileri bulunur.
+    ve 'filename' (2000,) dizileri bulunur. snr_db verilirse (20, 10, 0) Deney 3
+    için gürültülü sürüm hesaplanır.
     """
     audio_dir = Path(audio_dir)
     mels = np.zeros((len(meta), N_MELS, N_FRAMES), dtype=np.float32)
     for i, fname in enumerate(meta["filename"]):
-        mels[i] = log_mel(load_audio(audio_dir / fname))
+        mels[i] = log_mel(load_audio(audio_dir / fname, snr_db=snr_db))
         if verbose and (i + 1) % 200 == 0:
             print(f"{i + 1}/{len(meta)} kayıt işlendi")
     out_path = Path(out_path)
