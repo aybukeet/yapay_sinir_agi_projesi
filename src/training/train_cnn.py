@@ -30,12 +30,16 @@ def set_seed(seed):
     torch.cuda.manual_seed_all(seed)
 
 
-def augment(x, max_shift=40, time_mask=20, freq_mask=16):
+def augment(x, max_shift=40, time_mask=20, freq_mask=None):
     """Eğitim sırasında batch'e zaman kaydırma ve SpecAugment uygular.
 
-    x: (B, 1, 128, 216), normalize edilmiş (maskeler 0 = ortalama ile doldurulur).
+    x: (B, 1, F, T), normalize edilmiş (maskeler 0 = ortalama ile doldurulur).
+    freq_mask verilmezse bantların en fazla 1/8'i maskelenir (mel: 16/128, MFCC: 5/40);
+    böylece A3'te artırmanın şiddeti özellik türüyle birlikte değişmez.
     """
     B, _, F, T = x.shape
+    if freq_mask is None:
+        freq_mask = F // 8
     x = x.clone()
     for i in range(B):
         x[i] = torch.roll(x[i], shifts=int(torch.randint(-max_shift, max_shift + 1, (1,))), dims=-1)
@@ -49,7 +53,10 @@ def augment(x, max_shift=40, time_mask=20, freq_mask=16):
 
 
 def to_tensor(mels, idx, mean, std):
-    """Seçilen kayıtları normalize edip (N, 1, 128, 216) tensöre çevirir."""
+    """Seçilen kayıtları normalize edip (N, 1, F, T) tensöre çevirir.
+
+    mean/std tek sayı (global) ya da (F, 1) dizisi (her bant/katsayı için ayrı) olabilir.
+    """
     return torch.from_numpy((mels[idx] - mean) / std).float().unsqueeze(1)
 
 
@@ -65,8 +72,12 @@ def evaluate(model, X, y, device, loss_fn=None, batch_size=128):
 
 def train_model(X_tr, y_tr, X_va, y_va, seed, device, logger=None, aug=1,
                 batch_size=32, max_epochs=60, patience=10, lr=1e-3,
-                weight_decay=1e-4, ckpt_path=None):
-    """Modeli eğitir ve en iyi doğrulama epoch'unun ağırlıklarıyla döndürür."""
+                weight_decay=1e-4, ckpt_path=None, X_tr_noisy=None, p_noise=0.5):
+    """Modeli eğitir ve en iyi doğrulama epoch'unun ağırlıklarıyla döndürür.
+
+    X_tr_noisy (A2): (K, N, 1, F, T) gürültülü kopyalar. Verilirse her örnek
+    p_noise olasılıkla rastgele bir kopyayla değiştirilir.
+    """
     set_seed(seed)
     model = SimpleCNN().to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -83,6 +94,12 @@ def train_model(X_tr, y_tr, X_va, y_va, seed, device, logger=None, aug=1,
         for i in range(0, len(order), batch_size):
             b = order[i:i + batch_size]
             xb, yb = X_tr[b], y_tr[b]
+            if X_tr_noisy is not None:
+                use = torch.rand(len(b), generator=gen) < p_noise
+                if use.any():
+                    k = torch.randint(0, len(X_tr_noisy), (int(use.sum()),), generator=gen)
+                    xb = xb.clone()
+                    xb[use] = X_tr_noisy[k, b[use]]
             if aug:
                 xb = augment(xb)
             xb, yb = xb.to(device), yb.to(device)
@@ -118,10 +135,13 @@ def train_model(X_tr, y_tr, X_va, y_va, seed, device, logger=None, aug=1,
 
 def run_fold(mels, meta, splits, tur, seed, root, ckpt_dir=None, aug=1,
              ratio=1.0, noisy_mels=None, experiment="baseline", feature="mel",
-             noise_aug=0, device=None, max_epochs=60):
+             noise_aug=0, device=None, max_epochs=60, noise_aug_mels=None,
+             norm="global"):
     """Bir turu baştan sona çalıştırır: eğit, temiz (+ gürültülü) test et, kaydet.
 
     mels: (2000, F, T) meta sırasıyla. noisy_mels: {20: dizi, 10: dizi, 0: dizi} (Deney 3).
+    noise_aug_mels (A2): (K, 2000, F, T) eğitim için gürültülü kopyalar.
+    norm: 'global' (tek ortalama/std, mel için) ya da 'per_band' (her satır ayrı, MFCC için).
     Dönen: {'clean': metrikler, 20: ..., 'epochs': n, 'train_time_s': sn, 'pred': test tahminleri}
     """
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -132,7 +152,11 @@ def run_fold(mels, meta, splits, tur, seed, root, ckpt_dir=None, aug=1,
     va, te = get_split(splits, tur, "val"), get_split(splits, tur, "test")
     i_tr, i_va, i_te = idx(tr), idx(va), idx(te)
 
-    mean, std = float(mels[i_tr].mean()), float(mels[i_tr].std())   # sadece eğitim
+    if norm == "per_band":                                            # sadece eğitim
+        mean = mels[i_tr].mean(axis=(0, 2))[:, None]
+        std = mels[i_tr].std(axis=(0, 2))[:, None]
+    else:
+        mean, std = float(mels[i_tr].mean()), float(mels[i_tr].std())
     X_tr, X_va, X_te = (to_tensor(mels, i, mean, std) for i in (i_tr, i_va, i_te))
     y_tr, y_va, y_te = (torch.from_numpy(meta["target"].to_numpy()[i]).long()
                         for i in (i_tr, i_va, i_te))
@@ -145,9 +169,13 @@ def run_fold(mels, meta, splits, tur, seed, root, ckpt_dir=None, aug=1,
         os.makedirs(ckpt_dir, exist_ok=True)
         ckpt_path = os.path.join(ckpt_dir, os.path.basename(logger.log_dir) + "_best.pt")
 
+    X_tr_noisy = None
+    if noise_aug_mels is not None:
+        X_tr_noisy = torch.stack([to_tensor(m, i_tr, mean, std) for m in noise_aug_mels])
+
     model, train_time, n_epochs = train_model(
         X_tr, y_tr, X_va, y_va, seed, device, logger=logger, aug=aug,
-        max_epochs=max_epochs, ckpt_path=ckpt_path)
+        max_epochs=max_epochs, ckpt_path=ckpt_path, X_tr_noisy=X_tr_noisy)
 
     _, m_clean, pred = evaluate(model, X_te, y_te, device)
     results = {None: m_clean}

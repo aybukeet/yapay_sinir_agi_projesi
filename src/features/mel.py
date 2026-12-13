@@ -73,6 +73,42 @@ def load_mels(path, meta=None):
     return mels
 
 
+def compute_noise_aug(meta, audio_dir, out_path, n_copies=3, snr_range=(0.0, 20.0),
+                      seed=2026, verbose=True):
+    """A2 için: her kaydın n_copies adet gürültülü log-mel kopyasını hesaplar.
+
+    Gürültü test tarafındaki gibi ORİJİNAL 44,1 kHz sese eklenir, sonra 22,05 kHz'e
+    inilir. SNR her kopya için 0-20 dB arasında rastgele seçilir (add_random_noise).
+    Test gürültüsünden farklı bir seed kullanılır; böylece model test gürültüsünü
+    eğitimde görmez. Dosyada 'mel' (n_copies, N, 128, 216) ve 'filename' bulunur.
+    """
+    import zlib
+    from src.data.noise import add_random_noise
+    audio_dir = Path(audio_dir)
+    out = np.zeros((n_copies, len(meta), N_MELS, N_FRAMES), dtype=np.float32)
+    for i, fname in enumerate(meta["filename"]):
+        y, orig_sr = librosa.load(audio_dir / fname, sr=None, mono=True)
+        rng = np.random.default_rng([seed, zlib.crc32(fname.encode())])
+        for k in range(n_copies):
+            yn = librosa.resample(add_random_noise(y, rng, snr_range), orig_sr=orig_sr, target_sr=SR)
+            out[k, i] = log_mel(librosa.util.fix_length(yn, size=N_SAMPLES))
+        if verbose and (i + 1) % 200 == 0:
+            print(f"{i + 1}/{len(meta)} kayıt işlendi")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(out_path, mel=out, filename=meta["filename"].to_numpy(dtype=str))
+    return out
+
+
+def mfcc_from_mels(mels, n_mfcc=40):
+    """A3 için: log-mel spektrogramlardan MFCC (librosa.feature.mfcc ile aynı DCT).
+
+    mels: (..., 128, T) dB  ->  (..., n_mfcc, T)
+    """
+    from scipy.fft import dct
+    return dct(mels, axis=-2, type=2, norm="ortho")[..., :n_mfcc, :].astype(np.float32)
+
+
 def normalization_stats(train_mels):
     """Sadece EĞİTİM kayıtlarından tek bir ortalama ve standart sapma hesaplar."""
     return float(train_mels.mean()), float(train_mels.std())
