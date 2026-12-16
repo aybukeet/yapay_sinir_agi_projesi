@@ -1,8 +1,17 @@
-librosa
-soundfile
-pandas
-scikit-learn
-matplotlib
-tensorboard
-torchlibrosa
-gradio
+Requirements
+ · TXT
+# ESC-50 çevresel ses sınıflandırma (YZM393)
+# Ortam: Google Colab, Python 3.13.18, CUDA 13.0, NVIDIA Tesla T4
+# Colab'daki torch derlemesi: 2.14.1+cu130 (CUDA 13.0). Başka bir ortamda
+# PyTorch'u kendi CUDA sürümünüze uygun derlemeyle kurun: https://pytorch.org
+torch==2.14.1
+numpy==2.4.6
+librosa==0.11.0
+soundfile==0.14.0
+pandas==2.2.3
+scikit-learn==1.6.1
+matplotlib==3.10.0
+tensorboard==2.21.0
+torchlibrosa==0.1.0
+gradio==6.33.0
+ 
